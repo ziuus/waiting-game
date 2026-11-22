@@ -1,5 +1,6 @@
-use tauri::{Manager, menu::{Menu, MenuItem}, tray::TrayIconBuilder};
+use tauri::{Emitter, Manager, menu::{Menu, MenuItem}, tray::TrayIconBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -180,13 +181,10 @@ fn hide_window(window: tauri::Window) {
     let _ = window.hide();
 }
 
-#[tauri::command]
-fn get_config() -> serde_json::Value {
-    let config_path = config_file_path();
-
+fn load_effective_config() -> serde_json::Value {
     let mut merged = default_config();
 
-    if let Some(path) = config_path {
+    if let Some(path) = config_file_path() {
         if path.exists() {
             if let Ok(content) = std::fs::read_to_string(path) {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
@@ -198,6 +196,18 @@ fn get_config() -> serde_json::Value {
 
     validate_config(&mut merged);
     merged
+}
+
+#[tauri::command]
+fn get_config() -> serde_json::Value {
+    load_effective_config()
+}
+
+#[tauri::command]
+fn reload_config(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    let config = load_effective_config();
+    app.emit("config-updated", &config).map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 #[tauri::command]
@@ -273,7 +283,7 @@ pub fn run() {
     // Command-line signal handling
     if args.len() > 1 {
         let action = &args[1];
-        if action == "toggle" || action == "pin" {
+        if action == "toggle" || action == "pin" || action == "reload" {
             let temp_dir = std::env::temp_dir();
             let mut file = std::fs::File::create(temp_dir.join(format!("waiting-game-{}", action))).unwrap();
             let _ = file.write_all(b"1");
@@ -284,7 +294,16 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
-        .invoke_handler(tauri::generate_handler![hide_window, get_config, save_preferences])
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        teleport_window(app, "toggle");
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![hide_window, get_config, save_preferences, reload_config])
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(true);
@@ -292,9 +311,16 @@ pub fn run() {
                     let size = monitor.size();
                     let pos = monitor.position();
                     let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(pos.x, pos.y)));
-                    let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(size.width, size.height)));
+                    let _ = window.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+                        size.width,
+                        size.height.saturating_sub(1),
+                    )));
                 }
             }
+
+            // Register global shortcuts natively
+            let _ = app.global_shortcut().register("Super+Shift+G");
+            let _ = app.global_shortcut().register("Ctrl+Shift+G");
 
             // Ensure config directory exists
             if let Some(config_dir) = dirs::config_dir().map(|p| p.join("waiting-game")) {
@@ -310,30 +336,70 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             
-            // Background control loop
+            // Background control loop and config watcher
             std::thread::spawn(move || {
                 let temp_dir = std::env::temp_dir();
+                let config_path = config_file_path();
+                let mut last_mtime: Option<std::time::SystemTime> = config_path
+                    .as_ref()
+                    .and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+
+                let mut tick = 0u32;
                 loop {
-                    for action in &["toggle", "pin"] {
+                    for action in &["toggle", "pin", "reload"] {
                         let path = temp_dir.join(format!("waiting-game-{}", action));
                         if path.exists() {
                             let _ = std::fs::remove_file(&path);
-                            teleport_window(&app_handle, action);
+                            if *action == "reload" {
+                                let config = load_effective_config();
+                                let _ = app_handle.emit("config-updated", &config);
+                            } else {
+                                teleport_window(&app_handle, action);
+                            }
                         }
                     }
+
+                    // Check config mtime every ~500ms (10 * 50ms)
+                    tick = tick.wrapping_add(1);
+                    if tick.is_multiple_of(10) {
+                        if let Some(ref p) = config_path {
+                            if let Ok(metadata) = std::fs::metadata(p) {
+                                if let Ok(mtime) = metadata.modified() {
+                                    if Some(mtime) != last_mtime {
+                                        last_mtime = Some(mtime);
+                                        if let Ok(content) = std::fs::read_to_string(p) {
+                                            if serde_json::from_str::<serde_json::Value>(&content).is_ok() {
+                                                let config = load_effective_config();
+                                                let _ = app_handle.emit("config-updated", &config);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
             });
 
             let _ = app.handle().autolaunch().enable();
+            let reload_i = MenuItem::with_id(app, "reload", "Reload Configuration", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit Waiting Game", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&quit_i])?;
+            let menu = Menu::with_items(app, &[&reload_i, &quit_i])?;
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
                 .menu(&menu)
                 .show_menu_on_left_click(true)
                 .on_menu_event(|app_handle, event| {
-                    if event.id.as_ref() == "quit" { app_handle.exit(0); }
+                    match event.id.as_ref() {
+                        "quit" => app_handle.exit(0),
+                        "reload" => {
+                            let config = load_effective_config();
+                            let _ = app_handle.emit("config-updated", &config);
+                        }
+                        _ => {}
+                    }
                 })
                 .build(app)?;
 
@@ -341,4 +407,170 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_config_completeness() {
+        let config = default_config();
+        assert_eq!(config.get("showScore").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(config.get("activeGame").and_then(|v| v.as_str()), Some("dino"));
+        assert_eq!(config.get("activeDifficulty").and_then(|v| v.as_str()), Some("normal"));
+
+        let bg = config.get("background").expect("background key missing");
+        assert_eq!(bg.get("opacity").and_then(|v| v.as_i64()), Some(0));
+        assert_eq!(bg.get("color").and_then(|v| v.as_str()), Some("0, 0, 0"));
+
+        let games = config.get("games").and_then(|v| v.as_array()).expect("games array missing");
+        assert_eq!(games.len(), 6);
+        let expected_games = ["dino", "flappy", "gravity", "snake", "breakout", "defender"];
+        for game_id in expected_games {
+            assert!(games.iter().any(|g| g.get("id").and_then(|v| v.as_str()) == Some(game_id)));
+        }
+
+        let themes = config.get("themes").and_then(|v| v.as_object()).expect("themes object missing");
+        for game_id in expected_games {
+            let theme = themes.get(game_id).expect("theme missing for game");
+            assert!(theme.get("player").is_some());
+            assert!(theme.get("obstacle").is_some());
+            assert!(theme.get("score").is_some());
+        }
+
+        let modes = config.get("difficultyModes").and_then(|v| v.as_object()).expect("difficultyModes missing");
+        for mode in ["easy", "normal", "hard"] {
+            let mode_obj = modes.get(mode).expect("mode missing");
+            for game_id in expected_games {
+                let game_diff = mode_obj.get(game_id).expect("game diff missing in mode");
+                assert!(game_diff.get("initialSpeed").is_some());
+                assert!(game_diff.get("gravity").is_some());
+                assert!(game_diff.get("jumpForce").is_some());
+                assert!(game_diff.get("obstacleGap").is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn test_merge_json_basic_and_nested() {
+        let mut defaults = serde_json::json!({
+            "a": 1,
+            "nested": {
+                "x": 10,
+                "y": 20
+            },
+            "untouched": "hello"
+        });
+        let user = serde_json::json!({
+            "a": 42,
+            "nested": {
+                "y": 99,
+                "z": 100
+            },
+            "added": true
+        });
+        merge_json(&mut defaults, &user);
+
+        assert_eq!(defaults["a"], 42);
+        assert_eq!(defaults["nested"]["x"], 10);
+        assert_eq!(defaults["nested"]["y"], 99);
+        assert_eq!(defaults["nested"]["z"], 100);
+        assert_eq!(defaults["untouched"], "hello");
+        assert_eq!(defaults["added"], true);
+    }
+
+    #[test]
+    fn test_validate_config_speed_clamping() {
+        let mut config = default_config();
+        config["difficulty"]["dino"]["initialSpeed"] = serde_json::json!(-10.0);
+        config["difficulty"]["flappy"]["initialSpeed"] = serde_json::json!(100.0);
+        config["difficulty"]["snake"]["initialSpeed"] = serde_json::json!(15.5);
+        validate_config(&mut config);
+
+        assert_eq!(config["difficulty"]["dino"]["initialSpeed"], 1.0);
+        assert_eq!(config["difficulty"]["flappy"]["initialSpeed"], 50.0);
+        assert_eq!(config["difficulty"]["snake"]["initialSpeed"], 15.5);
+    }
+
+    #[test]
+    fn test_validate_config_gravity_clamping() {
+        let mut config = default_config();
+        config["difficulty"]["dino"]["gravity"] = serde_json::json!(0.01);
+        config["difficulty"]["flappy"]["gravity"] = serde_json::json!(10.0);
+        config["difficulty"]["gravity"]["gravity"] = serde_json::json!(2.5);
+        validate_config(&mut config);
+
+        assert_eq!(config["difficulty"]["dino"]["gravity"], 0.1);
+        assert_eq!(config["difficulty"]["flappy"]["gravity"], 5.0);
+        assert_eq!(config["difficulty"]["gravity"]["gravity"], 2.5);
+    }
+
+    #[test]
+    fn test_validate_config_jump_force_clamping() {
+        let mut config = default_config();
+        config["difficulty"]["gravity"]["jumpForce"] = serde_json::json!(-5.0);
+        config["difficulty"]["dino"]["jumpForce"] = serde_json::json!(0.5);
+        config["difficulty"]["flappy"]["jumpForce"] = serde_json::json!(99.0);
+        validate_config(&mut config);
+
+        // For gravity runner, min jumpForce is 0.0
+        assert_eq!(config["difficulty"]["gravity"]["jumpForce"], 0.0);
+        // For other games, min jumpForce is 1.0 and max is 50.0
+        assert_eq!(config["difficulty"]["dino"]["jumpForce"], 1.0);
+        assert_eq!(config["difficulty"]["flappy"]["jumpForce"], 50.0);
+    }
+
+    #[test]
+    fn test_validate_config_obstacle_gap_clamping() {
+        let mut config = default_config();
+        config["difficulty"]["dino"]["obstacleGap"] = serde_json::json!(10.0);
+        config["difficulty"]["flappy"]["obstacleGap"] = serde_json::json!(999.0);
+        config["difficulty"]["snake"]["obstacleGap"] = serde_json::json!(250.0);
+        validate_config(&mut config);
+
+        assert_eq!(config["difficulty"]["dino"]["obstacleGap"], 50.0);
+        assert_eq!(config["difficulty"]["flappy"]["obstacleGap"], 500.0);
+        assert_eq!(config["difficulty"]["snake"]["obstacleGap"], 250.0);
+    }
+
+    #[test]
+    fn test_validate_config_sanitization() {
+        let mut config = default_config();
+        config["activeGame"] = serde_json::json!("invalid_game_name");
+        config["activeDifficulty"] = serde_json::json!("impossible");
+        validate_config(&mut config);
+
+        assert_eq!(config["activeGame"], "dino");
+        assert_eq!(config["activeDifficulty"], "normal");
+    }
+
+    #[test]
+    fn test_validate_config_builtin_games_preserved() {
+        let mut config = default_config();
+        // Remove games entirely or give an incomplete array
+        config["games"] = serde_json::json!([
+            { "id": "custom_game", "name": "Custom Game", "enabled": true }
+        ]);
+        validate_config(&mut config);
+
+        let games = config["games"].as_array().expect("games should be an array");
+        // Custom game is kept
+        assert!(games.iter().any(|g| g["id"] == "custom_game"));
+        // All 6 built-ins are restored
+        for builtin in ["dino", "flappy", "gravity", "snake", "breakout", "defender"] {
+            assert!(games.iter().any(|g| g["id"] == builtin));
+        }
+    }
+
+    #[test]
+    fn test_save_preferences_validation() {
+        let res_invalid_game = save_preferences("nonexistent_game".to_string(), "normal".to_string());
+        assert!(res_invalid_game.is_err());
+        assert!(res_invalid_game.unwrap_err().contains("Unsupported game"));
+
+        let res_invalid_diff = save_preferences("dino".to_string(), "nightmare".to_string());
+        assert!(res_invalid_diff.is_err());
+        assert!(res_invalid_diff.unwrap_err().contains("Unsupported difficulty"));
+    }
 }

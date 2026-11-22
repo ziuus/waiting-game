@@ -413,10 +413,86 @@ async function loadActiveGame({ persist = false } = {}) {
     if (isRunning) gameLoop();
 }
 
+async function applyLiveConfig(newConfig) {
+    if (!newConfig) return;
+    const oldGame = config?.activeGame;
+    config = newConfig;
+
+    // Apply configurable background
+    const bg = config.background || { opacity: 0, color: '0, 0, 0' };
+    const container = document.getElementById('game-container');
+    if (container) {
+        container.style.background = `rgba(${bg.color}, ${bg.opacity})`;
+    }
+
+    if (config.showScore === false) {
+        uiLayer.style.display = 'none';
+    } else {
+        uiLayer.style.display = 'flex';
+    }
+
+    config.activeGame = normalizeGameId(config.activeGame || 'dino');
+    config.activeDifficulty = config.activeDifficulty || 'normal';
+
+    populateGameSelector();
+    const gameSelect = getGameSelect();
+    if (gameSelect) gameSelect.value = config.activeGame;
+    const diffSelect = getDiffSelect();
+    if (diffSelect) diffSelect.value = config.activeDifficulty;
+
+    applyGameSettings();
+
+    if (oldGame !== config.activeGame) {
+        await loadActiveGame({ persist: false });
+    } else if (currentGame) {
+        currentGame.config = config;
+        // Dynamically update entity colors / physics without resetting active game loop / score
+        if (currentGame.dino) {
+            currentGame.dino.color = config.activeTheme.player;
+            if (config.difficulty) {
+                currentGame.dino.jumpForce = config.difficulty.jumpForce;
+                currentGame.dino.gravity = config.difficulty.gravity;
+            }
+        }
+        if (currentGame.bird) {
+            currentGame.bird.color = config.activeTheme.player;
+            if (config.difficulty) {
+                currentGame.bird.jumpForce = config.difficulty.jumpForce;
+                currentGame.bird.gravity = config.difficulty.gravity;
+            }
+        }
+        if (currentGame.player) {
+            currentGame.player.color = config.activeTheme.player;
+            if (config.difficulty && config.difficulty.gravity !== undefined) {
+                currentGame.player.gravity = config.difficulty.gravity;
+            }
+        }
+        if (currentGame.paddle) {
+            currentGame.paddle.color = config.activeTheme.player;
+        }
+        if (currentGame.ship) {
+            currentGame.ship.color = config.activeTheme.player;
+        }
+        if (currentGame.obstacles && Array.isArray(currentGame.obstacles)) {
+            currentGame.obstacles.forEach((obs) => {
+                if (obs.color) obs.color = config.activeTheme.obstacle;
+            });
+        }
+    }
+}
+window.applyLiveConfig = applyLiveConfig;
+
 async function init() {
     try {
         // Load config from Rust (supports external ~/.config/waiting-game/config.json)
         config = await window.__TAURI__.core.invoke('get_config');
+
+        // Listen for live config updates emitted from Rust
+        if (window.__TAURI__?.event?.listen) {
+            window.__TAURI__.event.listen('config-updated', (event) => {
+                applyLiveConfig(event.payload);
+            });
+        }
         
         // Apply configurable background — default fully transparent
         const bg = config.background || { opacity: 0, color: '0, 0, 0' };
