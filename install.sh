@@ -116,21 +116,51 @@ case "$1" in
         ;;
     -y|--yes|--default)
         echo "⚙️ Waiting Game - Initial Configuration"
-        pnpm tauri build --no-bundle
+        # Resolve the checkout before changing directory. A failed build or
+        # missing artifact must never stop a running copy or modify configs.
+        SCRIPT_PATH=$(realpath -- "${BASH_SOURCE[0]}") || exit 1
+        cd -- "$(dirname -- "$SCRIPT_PATH")" || exit 1
+        if ! pnpm tauri build --no-bundle; then
+            echo "Waiting Game build failed; installation was not changed." >&2
+            exit 1
+        fi
+        if [ ! -f "$TAURI_BIN" ] || [ ! -x "$TAURI_BIN" ]; then
+            echo "Waiting Game build did not produce an executable: $TAURI_BIN" >&2
+            exit 1
+        fi
+        if [ ! -f ./src-tauri/icons/icon.png ]; then
+            echo "Waiting Game source icon is missing; installation was not changed." >&2
+            exit 1
+        fi
+        if command -v hyprctl >/dev/null 2>&1 && [ ! -f ./waiting-game.conf ]; then
+            echo "Waiting Game Hyprland configuration is missing; installation was not changed." >&2
+            exit 1
+        fi
+        # Copy and verify the artifact before touching the installed copy.
+        # The temporary stage also catches missing/unreadable source assets.
+        set -e
+        STAGE=$(mktemp -d "${TMPDIR:-/tmp}/waiting-game-install.XXXXXX")
+        trap 'rm -rf -- "$STAGE"' EXIT
+        cp -p -- "$TAURI_BIN" "$STAGE/waiting-game-bin"
+        if [ ! -x "$STAGE/waiting-game-bin" ] || ! cmp -s -- "$TAURI_BIN" "$STAGE/waiting-game-bin"; then
+            echo "Waiting Game artifact staging failed; installation was not changed." >&2
+            exit 1
+        fi
+        cp -- ./src-tauri/icons/icon.png "$STAGE/waiting-game.png"
+        if command -v hyprctl >/dev/null 2>&1; then
+            sed "s|__BIN_PATH__|$BIN_DEST/waiting-game|g" ./waiting-game.conf > "$STAGE/waiting-game.conf"
+        fi
         mkdir -p "$BIN_DEST"
         pkill -9 -x "waiting-game" 2>/dev/null || true
         pkill -9 -x "waiting-game-bi" 2>/dev/null || true
         killall -9 waiting-game-bin 2>/dev/null || true
         killall -9 waiting-game 2>/dev/null || true
         sleep 1
-        cp "$TAURI_BIN" "$BIN_DEST/waiting-game-bin"
-        cat << EOF > "$BIN_DEST/waiting-game"
-#!/bin/bash
-"$(realpath "$0")" "\$@"
-EOF
+        cp -p -- "$STAGE/waiting-game-bin" "$BIN_DEST/waiting-game-bin"
+        printf '#!/bin/bash\nexec %q "$@"\n' "$SCRIPT_PATH" > "$BIN_DEST/waiting-game"
         chmod +x "$BIN_DEST/waiting-game"
         mkdir -p "$ICON_DEST"
-        cp ./src-tauri/icons/icon.png "$ICON_DEST/waiting-game.png"
+        cp -- "$STAGE/waiting-game.png" "$ICON_DEST/waiting-game.png"
         mkdir -p "$DESKTOP_DEST"
         cat << EOF > "$DESKTOP_DEST/waiting-game.desktop"
 [Desktop Entry]
@@ -145,13 +175,24 @@ EOF
         if command -v hyprctl >/dev/null 2>&1; then
             echo "💙 Hyprland detected! Applying native integration..."
             mkdir -p "$CONF_DEST"
-            sed -i '/waiting-game.conf/d' "$CONF_DEST/hyprland.conf" 2>/dev/null
-            sed -i '/waiting-game.conf/d' "$CONF_DEST/userprefs.conf" 2>/dev/null
-            sed "s|__BIN_PATH__|$BIN_DEST/waiting-game|g" ./waiting-game.conf > "$CONF_DEST/waiting-game.conf"
-            if [ -f "$CONF_DEST/userprefs.conf" ]; then
-                echo "source = $CONF_DEST/waiting-game.conf" >> "$CONF_DEST/userprefs.conf"
-            else
-                echo "source = $CONF_DEST/waiting-game.conf" >> "$CONF_DEST/hyprland.conf"
+            # Preserve user-edited module configurations and other lines.
+            if [ ! -e "$CONF_DEST/waiting-game.conf" ] && [ ! -L "$CONF_DEST/waiting-game.conf" ]; then
+                cp -- "$STAGE/waiting-game.conf" "$CONF_DEST/waiting-game.conf"
+            fi
+            SOURCE_LINE="source = $CONF_DEST/waiting-game.conf"
+            HAS_SOURCE=false
+            for conf in "$CONF_DEST/hyprland.conf" "$CONF_DEST/userprefs.conf"; do
+                if [ -f "$conf" ] && { grep -Fxq -- "$SOURCE_LINE" "$conf" ||
+                        grep -Fxq -- 'source = ~/.config/hypr/waiting-game.conf' "$conf"; }; then
+                    HAS_SOURCE=true
+                fi
+            done
+            if [ "$HAS_SOURCE" = false ]; then
+                if [ -f "$CONF_DEST/userprefs.conf" ]; then
+                    printf '\n%s\n' "$SOURCE_LINE" >> "$CONF_DEST/userprefs.conf"
+                else
+                    printf '\n%s\n' "$SOURCE_LINE" >> "$CONF_DEST/hyprland.conf"
+                fi
             fi
         fi
         echo "🚀 Installation Complete!"
