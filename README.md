@@ -103,33 +103,32 @@ Waiting Game is a full-screen transparent overlay that sits quietly on your desk
 
 ## Installation
 
-### Linux
+### Linux (x86-64)
+
+Download the v0.4.2 AppImage into the current directory and launch it:
 
 ```bash
-# Download the latest AppImage
-curl -L -o waiting-game.AppImage \
-  https://github.com/ziuus/waiting-game/releases/download/v0.4.2/waiting-game_0.4.2_amd64.AppImage
-chmod +x waiting-game.AppImage
-./waiting-game.AppImage
+curl -fL -o ./waiting-game.AppImage \
+  https://github.com/ziuus/waiting-game/releases/download/v0.4.2/waiting-game_0.4.2_amd64.AppImage &&
+  chmod +x ./waiting-game.AppImage &&
+  ./waiting-game.AppImage
 ```
 
 [See other installation methods below.](#more-installation-options)
 
-#### Toggle Binding (Hyprland)
+#### Hyprland launcher
 
-Add this to your `hyprland.conf` to toggle the game window with a keybind:
+If you add a launch keybind, use the AppImage’s absolute path. Run `realpath ./waiting-game.AppImage` from the directory where you downloaded it. This is a launcher, not a window toggle.
 
-```
-bind = SUPER SHIFT, G, exec, pkill waiting-game || ~/Applications/waiting-game-0.4.2.AppImage
-```
+The separate source installer uses its own wrapper for [Hyprland integration](waiting-game.conf). Keep the original checkout in place if you use that installer.
 
-### macOS
+### macOS (Apple Silicon)
 
-Download the `.dmg` from [Releases](https://github.com/ziuus/waiting-game/releases/latest) (Intel and Apple Silicon).
+Download `waiting-game_0.4.2_aarch64.dmg` from [the v0.4.2 release](https://github.com/ziuus/waiting-game/releases/tag/v0.4.2). This release does not include an Intel Mac installer.
 
-### Windows
+### Windows (x64)
 
-Download the `.exe` / `.msi` installer from [Releases](https://github.com/ziuus/waiting-game/releases/latest).
+Download the `.exe` or `.msi` installer from [the v0.4.2 release](https://github.com/ziuus/waiting-game/releases/tag/v0.4.2).
 
 ### More Installation Options
 
@@ -179,7 +178,7 @@ Run the binary. The game window appears full-screen and transparent.
 | `H`          | Hide the game window         |
 | `Tab`        | Cycle controls on game-over screen |
 
-On Linux compositors with custom keybinds (Hyprland, COSMIC), bind a hotkey to toggle the game window. See `install.sh` for an example.
+For a custom Linux launcher, use the actual executable path. The [Hyprland launch instructions](#hyprland-launcher) distinguish an AppImage launch from the source installer’s toggle.
 
 ---
 
