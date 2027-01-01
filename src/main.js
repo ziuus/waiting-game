@@ -52,6 +52,16 @@ const getGameSelect = () => document.getElementById('game-select');
 const getDiffSelect = () => document.getElementById('difficulty-select');
 const getSubtitle = () => document.querySelector('.go-subtitle');
 
+// The CDN animation library is optional: gameplay must also work offline.
+function animateOverlayOpacity(element, options) {
+    if (typeof globalThis.gsap?.to === 'function') {
+        globalThis.gsap.to(element, options);
+        return;
+    }
+    element.style.opacity = String(options.opacity);
+    options.onComplete?.();
+}
+
 function updateScoreDisplay() {
     if (currentGame) {
         const newScoreText = currentGame.score.toString().padStart(5, '0');
@@ -59,7 +69,7 @@ function updateScoreDisplay() {
             scoreElement.textContent = newScoreText;
             // Subtle pop animation for score
             if (currentGame.score % 100 === 0 && currentGame.score > 0) {
-                gsap.fromTo(scoreElement, 
+                globalThis.gsap?.fromTo?.(scoreElement,
                     { scale: 1.2, color: '#fff', textShadow: '0 0 20px #fff' }, 
                     { scale: 1, color: '#68BA7F', textShadow: '0 0 10px rgba(104, 186, 127, 0.5)', duration: 0.5, ease: "back.out(1.7)" }
                 );
@@ -563,12 +573,12 @@ function drawGameOver() {
         gameOverLayer.style.pointerEvents = 'auto';
         gameOverLayer.querySelector('.go-title').textContent = 'TERMINATED';
         renderMenuSubtitle('SPACE TO INITIALIZE');
-        gsap.to(gameOverLayer, { opacity: 1, duration: 0.8, ease: "power2.out" });
-        gsap.fromTo('.go-title', 
+        animateOverlayOpacity(gameOverLayer, { opacity: 1, duration: 0.8, ease: "power2.out" });
+        globalThis.gsap?.fromTo?.('.go-title',
             { y: -50, scale: 0.8, opacity: 0 }, 
             { y: 0, scale: 1, opacity: 1, duration: 0.8, ease: "elastic.out(1, 0.5)", delay: 0.2 }
         );
-        gsap.fromTo('.go-subtitle', 
+        globalThis.gsap?.fromTo?.('.go-subtitle',
             { y: 20, opacity: 0 }, 
             { y: 0, opacity: 1, duration: 0.5, ease: "power2.out", delay: 0.5 }
         );
@@ -581,7 +591,7 @@ function resetGameOver() {
         const gameOverLayer = document.getElementById('game-over-layer');
         gameOverLayer.style.pointerEvents = 'none';
         gameOverLayer.classList.remove('terminated'); // Remove blur immediately
-        gsap.to(gameOverLayer, { 
+        animateOverlayOpacity(gameOverLayer, {
             opacity: 0, 
             duration: 0.3, 
             onComplete: () => {
@@ -609,7 +619,7 @@ function drawPaused() {
             window.__TAURI__.core.invoke('hide_window');
         };
 
-        gsap.to(gameOverLayer, { opacity: 1, duration: 0.3 });
+        animateOverlayOpacity(gameOverLayer, { opacity: 1, duration: 0.3 });
     }
 }
 
@@ -618,7 +628,7 @@ function resetPaused() {
         pausedShown = false;
         if (!gameOverShown) {
             const gameOverLayer = document.getElementById('game-over-layer');
-            gsap.to(gameOverLayer, { 
+            animateOverlayOpacity(gameOverLayer, {
                 opacity: 0, 
                 duration: 0.3, 
                 onComplete: () => {
