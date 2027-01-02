@@ -68,18 +68,32 @@ export default class CyberSnakeGame {
     }
 
     spawnFood() {
-        let cell;
-        let tries = 0;
-        do {
-            cell = {
-                x: Math.floor(Math.random() * (this.cols - 4)) + 2,
-                y: Math.floor(Math.random() * (this.rows - 4)) + 2
-            };
-            tries++;
-        } while (tries < 200 && this.isOccupied(cell));
+        const occupied = new Set(
+            [...this.snake, ...this.obstacles].map((cell) => `${cell.x}:${cell.y}`)
+        );
+        const free = [];
+        const interior = [];
 
-        this.food = cell;
-        this.burst(cell, this.config.activeTheme.player, 10, 0.9);
+        for (let y = 0; y < this.rows; y++) {
+            for (let x = 0; x < this.cols; x++) {
+                if (occupied.has(`${x}:${y}`)) continue;
+                const cell = { x, y };
+                free.push(cell);
+                if (x >= 2 && x < this.cols - 2 && y >= 2 && y < this.rows - 2) {
+                    interior.push(cell);
+                }
+            }
+        }
+
+        const choices = interior.length ? interior : free;
+        if (!choices.length) {
+            this.food = null;
+            this.isGameOver = true;
+            return;
+        }
+
+        this.food = choices[Math.floor(Math.random() * choices.length)];
+        this.burst(this.food, this.config.activeTheme.player, 10, 0.9);
     }
 
     update() {
@@ -102,10 +116,14 @@ export default class CyberSnakeGame {
             y: head.y + this.direction.y
         };
 
+        const grows = this.food !== null && newHead.x === this.food.x && newHead.y === this.food.y;
+
         if (
             newHead.x < 0 || newHead.y < 0 ||
             newHead.x >= this.cols || newHead.y >= this.rows ||
-            this.snake.some((part) => part.x === newHead.x && part.y === newHead.y) ||
+            this.snake.some((part, index) =>
+                (grows || index < this.snake.length - 1) && part.x === newHead.x && part.y === newHead.y
+            ) ||
             this.obstacles.some((obs) => obs.x === newHead.x && obs.y === newHead.y)
         ) {
             this.isGameOver = true;
@@ -115,7 +133,7 @@ export default class CyberSnakeGame {
 
         this.snake.unshift(newHead);
 
-        if (newHead.x === this.food.x && newHead.y === this.food.y) {
+        if (grows) {
             this.score++;
             this.speed = Math.min(18, this.speed + 0.25);
             this.stepMs = 1000 / this.speed;
@@ -248,6 +266,7 @@ export default class CyberSnakeGame {
     }
 
     drawFood() {
+        if (!this.food) return;
         const ctx = this.ctx;
         const pos = this.cellToPixel(this.food, true);
         const radius = 6 + Math.sin(this.pulse * 2) * 2;
